@@ -852,19 +852,21 @@ function fertilizerRecommendation(profile = state.din) {
   const item = list.find((candidate) => candidate.name === profileName);
   if (!item) return { status: 'blocked', crop, mapping, reason: `ملف SoilFert «${profileName}» غير موجود في القاعدة المحلية.` };
   const values = { nitrogen: optionalNumber('soil-n'), phosphorus: optionalNumber('soil-p'), potassium: optionalNumber('soil-k'), organic: optionalNumber('soil-organic-matter') };
-  if (Object.values(values).some((value) => value == null)) return { status: 'incomplete', crop, mapping, item, profileName, values, reason: 'أدخل N وP وK والمادة العضوية لإظهار التوصية.' };
+  if ([values.nitrogen, values.phosphorus, values.potassium].some((value) => value == null)) return { status: 'incomplete', crop, mapping, item, profileName, values, reason: 'أدخل N وP وK لإظهار تقييم التحليل والتوصية. المادة العضوية اختيارية.' };
   const levels = state.fertilizerProfiles.levels;
   const categoryLevels = levels[category];
-  const diagnosis = { nitrogen: fertilizerClassify(values.nitrogen, 'nitrogen', category, categoryLevels), phosphorus: fertilizerClassify(values.phosphorus, 'phosphorus', category, categoryLevels), potassium: fertilizerClassify(values.potassium, 'potassium', category, categoryLevels), organic: values.organic < 1 ? levels.organic[0] : values.organic <= 2 ? levels.organic[1] : values.organic <= 3 ? levels.organic[2] : levels.organic[3] };
+  const diagnosis = { nitrogen: fertilizerClassify(values.nitrogen, 'nitrogen', category, categoryLevels), phosphorus: fertilizerClassify(values.phosphorus, 'phosphorus', category, categoryLevels), potassium: fertilizerClassify(values.potassium, 'potassium', category, categoryLevels), organic: values.organic == null ? { label: 'غير مدخلة', range: 'اختيارية ولا تمنع التوصية' } : values.organic < 1 ? levels.organic[0] : values.organic <= 2 ? levels.organic[1] : values.organic <= 3 ? levels.organic[2] : levels.organic[3] };
+  if (['nitrogen', 'phosphorus', 'potassium'].some((key) => !diagnosis[key])) return { status: 'blocked', crop, mapping, item, profileName, values, reason: 'تعذر تصنيف إحدى قيم N أو P أو K وفق جدول SoilFert الحالي؛ راجع وحدة التحليل والقيمة المدخلة.' };
   const indexes = { nitrogen: diagnosis.nitrogen.index, phosphorus: diagnosis.phosphorus.index, potassium: diagnosis.potassium.index };
   const base = { nitrogen: item.n[indexes.nitrogen] || 0, phosphorus: item.p[indexes.phosphorus] || 0, potassium: item.k[indexes.potassium] || 0 };
   const treeAge = category === 'tree' ? ($('fertilizer-tree-age')?.value || 'mature') : 'mature';
   const treeFactor = category === 'tree' ? (state.fertilizerProfiles.irrigationFactors[mode === 'rainfed' ? 'rainfed' : 'irrigated'] || 1) * (state.fertilizerProfiles.ageFactors[treeAge] || 1) : 1;
-  const adjusted = { nitrogen: base.nitrogen * fertilizerOrganicFactor(values.organic) * treeFactor, phosphorus: base.phosphorus * treeFactor, potassium: base.potassium * treeFactor };
+  const omFactor = values.organic == null ? 1 : fertilizerOrganicFactor(values.organic);
+  const adjusted = { nitrogen: base.nitrogen * omFactor * treeFactor, phosphorus: base.phosphorus * treeFactor, potassium: base.potassium * treeFactor };
   const unit = fertilizerUnit(profile);
   const amounts = { nitrogen: adjusted.nitrogen / unit.divisor, phosphorus: adjusted.phosphorus / unit.divisor, potassium: adjusted.potassium / unit.divisor };
   const fertilizer = { urea: amounts.nitrogen / state.fertilizerProfiles.fertilizerRates.urea.factor, superPhosphate: amounts.phosphorus / state.fertilizerProfiles.fertilizerRates.superPhosphate.factor, potassiumSulfate: amounts.potassium / state.fertilizerProfiles.fertilizerRates.potassiumSulfate.factor };
-  return { status: mapping.mapping_status === 'fallback_group' ? 'fallback' : 'ready', crop, mapping, item, profileName, values, diagnosis, base, adjusted: amounts, fertilizer, unit, category, mode, treeAge, treeFactor, omFactor: fertilizerOrganicFactor(values.organic) };
+  return { status: mapping.mapping_status === 'fallback_group' ? 'fallback' : 'ready', crop, mapping, item, profileName, values, diagnosis, base, adjusted: amounts, fertilizer, unit, category, mode, treeAge, treeFactor, omFactor };
 }
 
 function renderFertilizerRecommendation(profile = state.din) {
@@ -887,9 +889,9 @@ function renderFertilizerRecommendation(profile = state.din) {
   }
   const warning = result.status === 'fallback';
   status.className = `status-pill ${warning ? 'loading' : 'success'}`; status.textContent = warning ? 'ربط بديل · مراجعة مطلوبة' : 'توصية إرشادية';
-  note.textContent = `${result.mapping.notes_ar} القيم إرشادية، وتفترض توافق وحدات التحليل مع SoilFert؛ راجع المختص قبل التنفيذ.`;
+  note.textContent = `${result.mapping.notes_ar} ${result.values.organic == null ? 'المادة العضوية غير مدخلة؛ استُخدم معامل محايد 1.00.' : ''} القيم إرشادية، وتفترض توافق وحدات التحليل مع SoilFert؛ راجع المختص قبل التنفيذ.`;
   const labels = { nitrogen: 'N', phosphorus: 'P₂O₅', potassium: 'K₂O', organic: 'OM' };
-  diagnosisNode.innerHTML = Object.entries(result.diagnosis).map(([key, value]) => `<div class="fert-diagnosis-card"><span>${labels[key]}</span><strong>${escapeHtml(value.label)}</strong><small>${formatNumber(result.values[key], 1)} · ${escapeHtml(value.range)}</small></div>`).join('');
+  diagnosisNode.innerHTML = Object.entries(result.diagnosis).map(([key, value]) => `<div class="fert-diagnosis-card"><span>${labels[key]}</span><strong>${escapeHtml(value.label)}</strong><small>${result.values[key] == null ? '—' : formatNumber(result.values[key], 1)} · ${escapeHtml(value.range)}</small></div>`).join('');
   recommendationNode.innerHTML = [['N','النيتروجين',result.adjusted.nitrogen],['P₂O₅','الفوسفور',result.adjusted.phosphorus],['K₂O','البوتاسيوم',result.adjusted.potassium],['يوريا 46%','يوريا',result.fertilizer.urea],['سوبر فوسفات 18%','سوبر فوسفات',result.fertilizer.superPhosphate],['سلفات بوتاسيوم 50%','سلفات بوتاسيوم',result.fertilizer.potassiumSulfate]].map(([symbol,name,amount]) => `<div class="fert-recommendation-card"><span>${symbol}</span><strong>${formatNumber(amount, 1)}</strong><small>${name} · ${result.unit.label}</small></div>`).join('');
 }
 
